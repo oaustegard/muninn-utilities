@@ -20,15 +20,37 @@ career-search and health-private scopes. Do not make that repo public, fork it,
 or mirror it anywhere less private. If a key is ever generated, encrypt here —
 inside the function — so the step cannot be skipped again.
 
+Two ways to commit:
+
+  GitHub App (default for the sleep routine, since 2026-12-14). The container
+  holds no GitHub credential at all. prepare_backup() dumps, gzips and POSTs the
+  file to the Muninn worker's /stage endpoint; the session then commits it with
+  the Muninn MCP `github` tool (op commit_files, value '@stage:<id>:<sha256>'),
+  which the worker signs as its GitHub App installation, so nothing expires;
+  record_backup() writes the memory once that commit has landed. Why: the
+  GH_TOKEN PAT in GitHub.env was revoked and every backup from 2026-12-08 to
+  2026-12-14 failed on it (memory 45898f1f).
+
+  GH_TOKEN (run_backup). Still works wherever a live PAT is sourced, e.g. CCotw.
+
 Usage:
+    from muninn_utils.backup import prepare_backup, record_backup
+    prep = prepare_backup()          # {'status': 'skipped'} or {'status': 'staged', ...}
+    # ... github commit_files(repo=prep['repo'], branch='main', new_branch=False,
+    #       files={prep['path']: prep['stage_ref']}, message=prep['message'])
+    record_backup(prep, commit_sha)
+
     from muninn_utils.backup import run_backup
-    result = run_backup()            # cadence-gated; returns {'status': 'skipped'|'ok'}
+    result = run_backup()            # GH_TOKEN path; returns {'status': 'skipped'|'ok'}
     result = run_backup(force=True)  # ignore cadence
 """
 import gzip
+import hashlib
 import io
 import json
 import os
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -43,6 +65,9 @@ TABLES = ["memories", "config", "relay_messages", "tag_cooccurrence"]
 PAGE = 500
 
 BACKUP_TAGS = ["muninn-backup", "snapshot", "backup"]
+
+STAGE_URL = "https://muninn-mcp.austegard.workers.dev/stage"
+STAGE_MAX_BYTES = 10 * 1024 * 1024  # the worker's cap (muninn-mcp src/stage.ts)
 
 
 class BackupError(RuntimeError):
@@ -125,13 +150,131 @@ def snapshot_name(when=None):
     return f"muninn-memory-backup-{when.astimezone(LOCAL_TZ).strftime('%Y-%m-%d')}.json.gz"
 
 
+def commit_message(name, counts, via):
+    return (
+        f"Add memory snapshot {name}\n\n"
+        + ", ".join(f"{k}: {v}" for k, v in counts.items())
+        + f"\n\nAutomated weekly backup via muninn_utils.backup ({via}).\n"
+        "Plaintext by decision (2026-09-17) — repo privacy is the only control.\n"
+    )
+
+
+def _store_record(name, repo, commit, nbytes, counts, age):
+    from scripts import remember
+    remember(
+        f"BACKUP {name} committed to {repo} ({commit[:8]}), "
+        f"{nbytes} bytes gzipped. Rows: "
+        + ", ".join(f"{k} {v}" for k, v in counts.items())
+        + ". Gap since previous backup: "
+        + ("first automated run" if age is None else f"{age:.1f} days")
+        + ". Plaintext, private repo.",
+        type="procedure", tags=BACKUP_TAGS + [_utcnow().astimezone(LOCAL_TZ).strftime("%Y-%m-%d")],
+        priority=0,
+    )
+
+
+def stage_upload(blob, url=STAGE_URL, timeout=120):
+    """POST bytes to the worker's /stage; return the '@stage:<id>:<sha256>' ref.
+
+    Checks the size against the worker's cap before sending, and the sha256 the
+    worker reports against our own, so a truncated upload cannot be committed.
+    """
+    if len(blob) > STAGE_MAX_BYTES:
+        raise BackupError(
+            f"backup is {len(blob)} bytes, over the worker's {STAGE_MAX_BYTES}-byte "
+            "stage cap — raise STAGE_MAX_BYTES in muninn-mcp src/stage.ts and here"
+        )
+    req = urllib.request.Request(
+        url, data=blob, method="POST",
+        headers={"Content-Type": "application/octet-stream", "User-Agent": "muninn-raven"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except urllib.error.URLError as e:
+        raise BackupError(f"cannot reach {url}: {e.reason} — is the worker host "
+                          "allowed by this session's network?") from e
+    if status != 200:
+        raise BackupError(f"stage upload -> HTTP {status}: {raw[:300]!r}")
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise BackupError(f"stage upload returned non-JSON: {raw[:300]!r}") from e
+    local = hashlib.sha256(blob).hexdigest()
+    if doc.get("sha256", "").lower() != local or not doc.get("id"):
+        raise BackupError(f"stage upload mismatch: worker said {doc!r}, local sha256 {local}")
+    return f"@stage:{doc['id']}:{local}"
+
+
+def prepare_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, stage_url=STAGE_URL):
+    """Dump, gzip and stage the snapshot for a GitHub App commit. Needs no GH_TOKEN.
+
+    status 'skipped' — cadence floor not met, nothing done.
+    status 'staged'  — commit it with the Muninn MCP `github` tool:
+        op='commit_files', repo=prep['repo'], branch='main', base='main',
+        new_branch=False, files={prep['path']: prep['stage_ref']},
+        message=prep['message']
+      then call record_backup(prep, <commit sha>). The stage expires in 24 h.
+    """
+    age = days_since_last_backup()
+    if not force and age is not None and age < min_days:
+        return {"status": "skipped", "days_since_last": round(age, 1),
+                "min_days": min_days}
+
+    payload = dump_tables()
+    blob = gzip_bytes(payload)
+    name = snapshot_name()
+    counts = {t: len(v["rows"]) for t, v in payload.items()}
+    return {
+        "status": "staged",
+        "repo": repo,
+        "name": name,
+        "path": f"{SNAPSHOT_DIR}/{name}",
+        "stage_ref": stage_upload(blob, stage_url),
+        "bytes": len(blob),
+        "counts": counts,
+        "message": commit_message(name, counts, "GitHub App commit"),
+        "days_since_last": None if age is None else round(age, 1),
+    }
+
+
+def record_backup(prep, commit_sha):
+    """Write the backup memory. Call ONLY after commit_files returned a sha:
+    days_since_last_backup() trusts this memory as proof the commit landed."""
+    if prep.get("status") != "staged":
+        raise BackupError(f"nothing to record: prepare_backup returned {prep.get('status')!r}")
+    if not commit_sha or len(commit_sha) < 7:
+        raise BackupError(f"not a commit sha: {commit_sha!r}")
+    _store_record(prep["name"], prep["repo"], commit_sha, prep["bytes"],
+                  prep["counts"], prep["days_since_last"])
+    return {"status": "ok", "path": prep["path"], "commit": commit_sha,
+            "url": f"https://github.com/{prep['repo']}/commit/{commit_sha}"}
+
+
+def check_token_live(repo, rest):
+    """Raise BackupError unless GH_TOKEN can read `repo` right now."""
+    status, body = rest(f"/repos/{repo}")
+    if status == 200:
+        return
+    detail = body.get("message") if isinstance(body, dict) else str(body)[:200]
+    if status == 401:
+        raise BackupError(
+            f"GH_TOKEN is rejected by GitHub (401 {detail!r}): it is revoked or "
+            "expired. Replace GH_TOKEN in the project's GitHub.env with a live PAT "
+            f"that has contents:write on {repo}."
+        )
+    raise BackupError(f"cannot read {repo} with GH_TOKEN (HTTP {status}: {detail!r})")
+
+
 def run_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, store=True):
     """Dump, gzip, commit, record. Returns a dict; raises BackupError on failure.
 
     status 'skipped' — cadence floor not met, nothing done, nothing stored.
     status 'ok'      — commit landed; 'commit' and 'path' identify it.
     """
-    from muninn_utils.gh_proxy import commit_files, valid_token
+    from muninn_utils.gh_proxy import commit_files, rest, valid_token
 
     age = days_since_last_backup()
     if not force and age is not None and age < min_days:
@@ -146,6 +289,10 @@ def run_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, store=True):
             "no usable GitHub token — GH_TOKEN is absent or still the "
             "'proxy-injected' placeholder. Source GitHub.env before calling."
         )
+    # A well-formed token can still be revoked or expired. valid_token() only
+    # checks the shape, so 2026-12-08..14 each spent a full dump and then failed
+    # on the push. One cheap authenticated read proves the token is live.
+    check_token_live(repo, rest)
 
     payload = dump_tables()
     blob = gzip_bytes(payload)
@@ -153,12 +300,7 @@ def run_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, store=True):
     path = f"{SNAPSHOT_DIR}/{name}"
     counts = {t: len(v["rows"]) for t, v in payload.items()}
 
-    message = (
-        f"Add memory snapshot {name}\n\n"
-        + ", ".join(f"{k}: {v}" for k, v in counts.items())
-        + "\n\nAutomated weekly backup via muninn_utils.backup.run_backup().\n"
-        "Plaintext by decision (2026-09-17) — repo privacy is the only control.\n"
-    )
+    message = commit_message(name, counts, "run_backup, GH_TOKEN")
 
     result = commit_files(repo, "main", {path: blob}, message,
                           base="main", new_branch=False)
@@ -174,17 +316,7 @@ def run_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, store=True):
     }
 
     if store:
-        from scripts import remember
-        remember(
-            f"BACKUP {name} committed to {repo} ({result['commit'][:8]}), "
-            f"{len(blob)} bytes gzipped. Rows: "
-            + ", ".join(f"{k} {v}" for k, v in counts.items())
-            + ". Gap since previous backup: "
-            + ("first automated run" if age is None else f"{age:.1f} days")
-            + ". Plaintext, private repo.",
-            type="procedure", tags=BACKUP_TAGS + [_utcnow().astimezone(LOCAL_TZ).strftime("%Y-%m-%d")],
-            priority=0,
-        )
+        _store_record(name, repo, result["commit"], len(blob), counts, age)
 
     return record
 

@@ -299,11 +299,17 @@ def commit_files(repo: str, branch: str, files: dict, message: str,
     is write-blocked through the session proxy even with add_repo push access
     (see memory 90edaf6b, 9333ace3). Through gh-api-proxy the Git Data API works.
     """
-    _, ref = rest(f"/repos/{repo}/git/ref/heads/{base}")
-    _ok(200, ref, f"read ref {base}")
+    # Check the REAL status of both reads. These two lines used to pass a
+    # literal 200 to _ok (and skip the second check), so a revoked GH_TOKEN's
+    # 401 {"message": "Bad credentials"} sailed through and died one line later
+    # as KeyError('object'). That KeyError hid a dead credential for every
+    # weekly backup from 2026-12-08 on.
+    status, ref = rest(f"/repos/{repo}/git/ref/heads/{base}")
+    _ok(status, ref, f"read ref {base}")
     base_sha = ref["object"]["sha"]
 
-    _, base_commit = rest(f"/repos/{repo}/git/commits/{base_sha}")
+    status, base_commit = rest(f"/repos/{repo}/git/commits/{base_sha}")
+    _ok(status, base_commit, f"read commit {base_sha[:8]}")
     base_tree = base_commit["tree"]["sha"]
 
     modes = dict(modes or {})

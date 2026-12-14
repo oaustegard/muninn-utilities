@@ -297,3 +297,29 @@ class TestCommitFileModes(unittest.TestCase):
             {"path": "link", "type": "blob", "mode": "120000"}]}
         entries = self._run({"d/link": "../target"}, dir_tree)
         self.assertEqual(entries["d/link"], "120000")
+
+
+class TestCommitFilesAuthFailure(unittest.TestCase):
+    """2026-12-08..14: a revoked GH_TOKEN's 401 on the ref read was checked
+    against a literal 200, passed, and surfaced as KeyError('object')."""
+
+    def test_401_on_ref_read_raises_transport_error_not_keyerror(self):
+        def fake(path, method="GET", body=None, **kw):
+            return 401, json.loads(GITHUB_401)
+        with mock.patch.object(gh_proxy, "rest", side_effect=fake):
+            with self.assertRaises(gh_proxy.GitHubTransportError) as cm:
+                gh_proxy.commit_files("o/r", "main", {"a": "b"}, "msg",
+                                      new_branch=False)
+        self.assertIn("HTTP 401", str(cm.exception))
+        self.assertIn("Bad credentials", str(cm.exception))
+
+    def test_401_on_base_commit_read_raises_transport_error(self):
+        def fake(path, method="GET", body=None, **kw):
+            if path.endswith("/git/ref/heads/main"):
+                return 200, {"object": {"sha": "c0ffee00"}}
+            return 401, json.loads(GITHUB_401)
+        with mock.patch.object(gh_proxy, "rest", side_effect=fake):
+            with self.assertRaises(gh_proxy.GitHubTransportError) as cm:
+                gh_proxy.commit_files("o/r", "main", {"a": "b"}, "msg",
+                                      new_branch=False)
+        self.assertIn("read commit c0ffee00", str(cm.exception))

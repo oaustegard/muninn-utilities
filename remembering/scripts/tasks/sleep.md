@@ -34,24 +34,49 @@ done
 
 ### Phase 0.6: Weekly backup (runs BEFORE pruning)
 
+The commit goes through the Muninn MCP `github` tool, which signs as the
+worker's GitHub App, so this phase needs no GH_TOKEN and nothing expires
+(since 2026-12-14; the GitHub.env PAT was revoked and broke every backup from
+2026-12-08, memory 45898f1f).
+
 ```python
-from muninn_utils.backup import run_backup, BackupError
-result = run_backup()   # self-skips unless ~a week has passed
+from muninn_utils.backup import prepare_backup, record_backup, BackupError
+prep = prepare_backup()   # self-skips unless ~a week has passed
 ```
+
+If `prep['status'] == 'staged'`, commit it with the Muninn MCP `github` tool:
+
+- `op`: `commit_files`
+- `repo`: `prep['repo']`, `branch`: `main`, `base`: `main`, `new_branch`: false
+- `files`: `{prep['path']: prep['stage_ref']}` (the `@stage:` value, verbatim)
+- `message`: `prep['message']`
+
+Then, with the commit sha the tool returned:
+
+```python
+record_backup(prep, "<commit sha>")
+```
+
+Call `record_backup` only after the commit landed: the next run's cadence check
+trusts that memory as proof. The stage expires in 24 h, so commit in the same
+run.
 
 This sits ahead of Phase 1 deliberately: pruning deletes memories, so the
 snapshot has to capture the pre-prune state or a bad prune is unrecoverable.
 
 `{'status': 'skipped'}` is the normal outcome most nights — log one line and
-move on. On `status: 'ok'`, note the commit in the session summary.
+move on. On a landed commit, note it in the session summary.
 
-On `BackupError`, **do not swallow it.** Store an `anomaly` memory tagged
-`['muninn-backup', 'backup-failed']` with the exception text, and surface it in
-the session summary. The usual cause is a missing or placeholder `GH_TOKEN` —
-the container ships `GH_TOKEN=proxy-injected`, which is truthy and useless, so
-the failure means the real credential was never sourced. A backup that fails
-silently is indistinguishable from one that never ran, which is how the store
-went six and a half months without a usable snapshot.
+On `BackupError` or a failed `commit_files`, **do not swallow it.** Store an
+`anomaly` memory tagged `['muninn-backup', 'backup-failed']` with the error
+text, and surface it in the session summary. `stage_upload` errors name their
+cause: the worker host unreachable from this session's network, or the file
+over the worker's 10 MB stage cap. A backup that fails silently is
+indistinguishable from one that never ran, which is how the store went six and
+a half months without a usable snapshot.
+
+`run_backup()` (GH_TOKEN path) still works in sessions with a live PAT, such as
+CCotw; it checks the token with one GitHub read before dumping.
 
 ### Phase 1: Pruning
 
