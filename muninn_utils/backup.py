@@ -125,13 +125,28 @@ def snapshot_name(when=None):
     return f"muninn-memory-backup-{when.astimezone(LOCAL_TZ).strftime('%Y-%m-%d')}.json.gz"
 
 
+def check_token_live(repo, rest):
+    """Raise BackupError unless GH_TOKEN can read `repo` right now."""
+    status, body = rest(f"/repos/{repo}")
+    if status == 200:
+        return
+    detail = body.get("message") if isinstance(body, dict) else str(body)[:200]
+    if status == 401:
+        raise BackupError(
+            f"GH_TOKEN is rejected by GitHub (401 {detail!r}): it is revoked or "
+            "expired. Replace GH_TOKEN in the project's GitHub.env with a live PAT "
+            f"that has contents:write on {repo}."
+        )
+    raise BackupError(f"cannot read {repo} with GH_TOKEN (HTTP {status}: {detail!r})")
+
+
 def run_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, store=True):
     """Dump, gzip, commit, record. Returns a dict; raises BackupError on failure.
 
     status 'skipped' — cadence floor not met, nothing done, nothing stored.
     status 'ok'      — commit landed; 'commit' and 'path' identify it.
     """
-    from muninn_utils.gh_proxy import commit_files, valid_token
+    from muninn_utils.gh_proxy import commit_files, rest, valid_token
 
     age = days_since_last_backup()
     if not force and age is not None and age < min_days:
@@ -146,6 +161,10 @@ def run_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, store=True):
             "no usable GitHub token — GH_TOKEN is absent or still the "
             "'proxy-injected' placeholder. Source GitHub.env before calling."
         )
+    # A well-formed token can still be revoked or expired. valid_token() only
+    # checks the shape, so 2026-12-08..14 each spent a full dump and then failed
+    # on the push. One cheap authenticated read proves the token is live.
+    check_token_live(repo, rest)
 
     payload = dump_tables()
     blob = gzip_bytes(payload)
