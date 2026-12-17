@@ -39,3 +39,72 @@ def test_clone_keeps_the_token_out_of_argv(monkeypatch, tmp_path):
     assert not any(secret in a for a in argv)
     assert "https://github.com/oaustegard/muninn.austegard.com.git" in argv
     assert any(a.startswith("credential.helper=") and "$GH_TOKEN" in a for a in argv)
+
+
+def test_version_tuple():
+    assert sr._version_tuple("0.6.1") == (0, 6, 1)
+    assert sr._version_tuple("0.6.1.dev3") == (0, 6, 1)
+    assert sr._version_tuple("0.7.0rc1") == (0, 7, 0)
+    assert sr._version_tuple("0.6.0") < sr.REMAX_KB_MIN <= sr._version_tuple("0.6.1")
+
+
+def test_pip_spec_pins_the_minimum():
+    want = ".".join(map(str, sr.REMAX_KB_MIN))
+    assert sr._PIP_DEPS[0].startswith("remax_kb @ ") and sr._PIP_DEPS[0].endswith(f"@v{want}")
+
+
+def test_stale_remax_kb_is_reinstalled(monkeypatch):
+    """An importable remax_kb older than the minimum used to pass the probe and keep its bug."""
+    versions = iter(["0.6.0", "0.6.0", "0.6.1"])
+    monkeypatch.setattr(sr.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(sr.importlib.metadata, "version", lambda name: next(versions))
+    calls = []
+    monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    sr._ensure_deps()
+    (argv,) = calls
+    assert "--force-reinstall" in argv and "--no-deps" in argv and argv[-1] == sr._PIP_DEPS[0]
+
+
+def test_current_remax_kb_is_left_alone(monkeypatch):
+    monkeypatch.setattr(sr.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(sr.importlib.metadata, "version", lambda name: "0.6.1")
+    monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: pytest.fail(f"ran {argv}"))
+    sr._ensure_deps()
+
+
+def test_reinstall_that_does_not_take_raises(monkeypatch):
+    monkeypatch.setattr(sr.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(sr.importlib.metadata, "version", lambda name: "0.6.0")
+    monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: None)
+    with pytest.raises(RuntimeError, match="still older"):
+        sr._ensure_deps()
+
+
+def test_stale_text_under_the_right_id_is_a_miss(monkeypatch):
+    """The Dec 17 failure: the id came back, its text was a superseded draft."""
+    cid = "blog/post#chunk-001"
+    hits = [{"chunk_id": cid, "sha256": "old"}]
+    monkeypatch.setattr(sr, "search_hits", lambda q: hits)
+    monkeypatch.setattr(sr.time, "sleep", lambda s: None)
+    assert sr.verify_indexed("q", "blog/post", timeout=0)  # id-only check is fooled
+    assert not sr.verify_indexed("q", "blog/post", timeout=0, expected_shas={cid: "new"})
+    hits[0]["sha256"] = "new"
+    assert sr.verify_indexed("q", "blog/post", timeout=0, expected_shas={cid: "new"})
+
+
+def test_expected_chunk_shas_runs_the_site_walker(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "build_muninn_kb.py").write_text(
+        "import hashlib\n"
+        "class C:\n"
+        "    def __init__(s, i, t): s.id, s.sha256 = i, hashlib.sha256(t.encode()).hexdigest()\n"
+        "def walk_corpus(root):\n"
+        "    return [C('blog/a#chunk-000', 'alpha'), C('blog/b#chunk-000', 'beta')]\n")
+    import hashlib
+    got = sr.expected_chunk_shas(str(tmp_path), "blog/a")
+    assert got == {"blog/a#chunk-000": hashlib.sha256(b"alpha").hexdigest()}
+
+
+def test_expected_chunk_shas_failure_is_none(tmp_path):
+    assert sr.expected_chunk_shas(str(tmp_path), "blog/a") is None
