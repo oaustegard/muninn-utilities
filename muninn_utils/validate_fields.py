@@ -45,6 +45,7 @@ _VENDORED_VALID_FIELDS: set[str] = {
     "alternatives",
     "has_full", "deleted_at", "superseded_by",
     "relative_age",
+    "staleness",
 }
 
 _VENDORED_ALIASES: dict[str, str] = {
