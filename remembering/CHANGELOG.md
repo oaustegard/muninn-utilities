@@ -4,7 +4,21 @@ All notable changes to the `remembering` skill (Muninn) are documented in this f
 
 ## [Unreleased]
 
+## [5.22.1] - 2026-12-17
+
 ### Fixed
+
+- `muninn_utils.search_reindex` pins remax_kb to v0.6.1 and reinstalls an
+  installed copy older than that. remax_kb before 0.6.1 kept the superseded
+  row live on every incremental update, so an edited post served its old
+  text, and the old probe only checked that the import worked.
+- `search_reindex` verification compares each served chunk's sha256 with the
+  chunk the fresh clone builds, using the site's own corpus walker. Matching
+  the chunk id alone passed stale text, since both rows share the id. The
+  result gains `text_checked`, False when only the id could be matched.
+- `muninn_utils.validate_fields`: the vendored recall vocabulary gains
+  `staleness`, which `result.py` added on 2026-10-09; the drift test failed
+  on main until now.
 
 - `probes/recall_contract.py` runs without API_KEY. It calls the Messages API
   when API_KEY is set and headless `claude -p` otherwise, isolated from tools,
