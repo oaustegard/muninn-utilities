@@ -141,8 +141,8 @@ Memories have a priority field that affects ranking in search results:
 |----------|-------|-------------|
 | Background | -1 | Low-value, can age out first |
 | Normal | 0 | Default for new memories |
-| Important | 1 | Boosted in ranking |
-| Critical | 2 | Always surface, never auto-age |
+| Important | 1 | Survives priority-based pruning |
+| Critical | 2 | Never auto-aged |
 
 ```python
 from scripts import remember, reprioritize
@@ -154,10 +154,10 @@ remember("Critical security finding", "anomaly", tags=["security"], priority=2)
 reprioritize("memory-uuid", priority=1)  # Upgrade to important
 ```
 
-**Ranking formula:**
-```
-score = bm25_score * recency_weight * (1 + priority * 0.5)
-```
+**Priority does not affect recall ranking** (since v5.23.0). Search results are ordered by
+`bm25_score * (1 + confidence * 0.15)`; priority governs pruning (`prune_by_priority`) and
+the procedure floor. The recency and priority factors were removed after a known-item test
+(oaustegard/experiments `recall-ranking/`) showed they hid memories older than 90 days.
 
 ### Memory Consolidation (v3.3.0)
 
@@ -256,7 +256,7 @@ results = recall("term", expansion_threshold=0)  # Disable expansion entirely
 - FTS5 tokenizer: `porter unicode61` handles stemming
 - BM25 ranking for relevance scoring
 - Query expansion extracts tags from partial results when below threshold (default 3)
-- Composite ranking: BM25 x salience x recency x access patterns
+- Composite ranking: BM25 x confidence (x access patterns with `episodic=True`)
 
 ## Handoff Convention
 

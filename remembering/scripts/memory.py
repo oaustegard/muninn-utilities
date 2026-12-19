@@ -1944,7 +1944,7 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
     """Execute multiple search queries in a single HTTP round-trip.
 
     Uses server-side FTS5 (memory_fts table) for BM25-ranked results with
-    composite scoring (BM25 × recency × priority). Falls back to sequential
+    composite scoring (BM25 × confidence, as recall()). Falls back to sequential
     recall() calls if server-side FTS5 is unavailable.
 
     Args:
@@ -2015,12 +2015,11 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
         params.append(n)
 
         # v5.6.0: confidence quality signal added (#paper-MIA)
+        # v5.23.0: priority and recency factors removed, matching turso._fts5_search
         sql = f"""
             SELECT m.*,
                    bm25(memory_fts, 0, 1.0, 1.0) AS bm25_score,
                    bm25(memory_fts, 0, 1.0, 1.0)
-                     * (1.0 + COALESCE(m.priority, 0) * 0.3)
-                     * (1.0 / (1.0 + (julianday('now') - julianday(m.t)) * 0.01))
                      * (1.0 + COALESCE(m.confidence, 0.5) * 0.15)
                    AS composite_score
             FROM memory_fts f

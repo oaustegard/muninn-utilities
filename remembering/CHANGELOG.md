@@ -4,6 +4,35 @@ All notable changes to the `remembering` skill (Muninn) are documented in this f
 
 ## [Unreleased]
 
+## [5.23.0] - 2026-12-19
+
+### Changed
+
+- Search ranking drops the priority and recency factors. `recall()` (via
+  `turso._fts5_search`) and `recall_batch()` now order FTS5 matches by
+  `bm25 × (1 + confidence × 0.15)`, times the access boost with
+  `episodic=True`. Before, the score also carried `(1 + priority × 0.3)` and
+  `1 / (1 + age_days × 0.01)`. On 160 known-item queries sampled across the
+  live store, those two factors lowered top-five hits from 0.875 to 0.706, and
+  for memories older than 90 days from 0.875 to 0.514. They gained nothing
+  reliable on memories under 30 days old. Priority had drifted into a record
+  of which write path made a memory: priority 1 was 60-75% of each month's
+  memories until September and 9% of December's. Searches that want recent
+  memories should filter with `since=`. Measurement and harness:
+  oaustegard/experiments `recall-ranking/`. The muninn-mcp port
+  (`src/turso.ts` `compositeExpr`) changes in the same step.
+
+### Fixed
+
+- A memory whose `t` holds text rather than a timestamp no longer floats to
+  the top of search results. `julianday(t)` of text is NULL, which made the
+  whole composite NULL, and `ORDER BY composite_score ASC` sorts NULL first.
+  With no recency factor the composite no longer reads `t`. Three such rows
+  exist (written 2026-08-03); the no-query listing (`ORDER BY t DESC`) still
+  puts them first until their `t` is repaired.
+- Docs: `_ARCH.md` described the no-query listing as recency × priority; it is
+  `ORDER BY t DESC` (`confidence DESC` with `conf=`).
+
 ## [5.22.1] - 2026-12-17
 
 ### Fixed

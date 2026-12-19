@@ -141,20 +141,23 @@ _retry_with_backoff(fn, ...)
 ### Ranking Algorithm
 
 ```
-With search term (FTS5):
-  composite_score = BM25(fts) × priority_weight × recency_decay
+With search term (FTS5), since v5.23.0:
+  composite_score = BM25(fts) × confidence_boost
 
 With search term + episodic=True (v5.1.0, #296):
-  composite_score = BM25(fts) × priority_weight × recency_decay × access_boost
+  composite_score = BM25(fts) × confidence_boost × access_boost
 
-Without search term:
-  composite_score = recency_weight × priority_weight
+Without search term (a listing, not a relevance ranking):
+  ORDER BY t DESC   (ORDER BY confidence DESC when conf= is given)
 
 Where:
-  recency_decay  = 1 / (1 + age_in_days × 0.01)
-  priority_weight = 1 + priority × 0.3               [-1→0.7, 0→1.0, 1→1.3, 2→1.6]
+  confidence_boost = 1 + confidence × 0.15           [unset → 0.5 → 1.075]
   access_boost   = 1 + ln(1 + access_count) × 0.2    [0→1.0, 1→1.14, 10→1.48]
   BM25 weights   = id:0, summary:1.0, tags:1.0       (tags raised from 0.5 in v5.1.0 #309)
+
+v5.23.0 removed recency_decay and priority_weight from search ranking. On 160
+known-item queries over the live store they lowered top-five hits from 0.875 to
+0.706 and hid memories older than 90 days (oaustegard/experiments recall-ranking/).
 ```
 
 ## Runtime Utilities (muninn_utils)

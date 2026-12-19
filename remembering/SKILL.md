@@ -2,7 +2,7 @@
 name: remembering
 description: Cross-session memory operations against the Turso store — the advanced half; plain profile loading and simple recall/remember are already in project instructions. Use for "store this correction so future sessions have it", "what did we decide about X", "supersede or forget a memory that is now wrong", "search my long-term notes", "write a memory with tags and priority", "consolidate or prune the store", "save a checkpoint and resume it next session", or any question about a remember/recall/config/journal signature and its edge cases. Covers background writes, supersede chains, time-windowed and multi-tag queries, batch APIs, session scoping, retention and curation, episodic scoring, decision traces, and task discipline. Not for notes about the session currently in progress (use session-memory) and not for ranking documents or code by relevance (bm25).
 metadata:
-  version: 5.22.1
+  version: 5.23.0
 ---
 
 # Remembering - Advanced Operations
@@ -211,7 +211,7 @@ ids = remember_batch([
 ])
 ```
 
-`recall_batch()` uses server-side FTS5 with composite scoring (BM25 × recency × priority). Falls back to sequential `recall()` calls if server FTS5 is unavailable. `remember_batch()` validates each item independently — per-item errors return `{"error": str}` without blocking other items.
+`recall_batch()` uses server-side FTS5 with the same scoring as `recall()` (BM25 × confidence). Falls back to sequential `recall()` calls if server FTS5 is unavailable. `remember_batch()` validates each item independently — per-item errors return `{"error": str}` without blocking other items.
 
 ### Forget and Supersede
 
@@ -276,14 +276,16 @@ Boost frequently-accessed memories in search results using access-pattern weight
 ```python
 from scripts import recall
 
-# Standard recall (BM25 × recency × priority)
+# Standard recall (BM25 × confidence)
 results = recall("architecture decisions")
 
 # Episodic recall (adds access-count boost)
 results = recall("architecture decisions", episodic=True)
 ```
 
-Episodic mode adds `ln(1 + access_count) × 0.2` to the composite score, rewarding memories that have been validated as useful through repeated retrieval.
+Episodic mode multiplies the score by `1 + ln(1 + access_count) × 0.2`, rewarding memories that have been validated as useful through repeated retrieval.
+
+Ranking has no recency or priority factor (removed in v5.23.0: on known-item queries they buried memories older than 90 days). To favour recent memories, filter with `since=`.
 
 ## Config Table
 
@@ -368,7 +370,7 @@ Write complete, searchable summaries that standalone without conversation contex
 
 - Backend: Turso SQLite HTTP API (all queries go directly to Turso)
 - Credential auto-detection (v3.8.0): Scans env vars, then `/mnt/project/turso.env`, `/mnt/project/muninn.env`, `~/.muninn/.env`
-- FTS5 search: Server-side FTS5 with Porter stemmer tokenizer, BM25 × recency × priority composite scoring (tags weighted equally with summary since v5.1.0)
+- FTS5 search: Server-side FTS5 with Porter stemmer tokenizer, BM25 × confidence composite scoring (tags weighted equally with summary since v5.1.0; no recency or priority factor since v5.23.0)
 - Retry with exponential backoff for transient errors (503, 429, SSL)
 - Thread-safe for background writes
 - Repo defaults fallback: `scripts/defaults/` used when Turso is unavailable
