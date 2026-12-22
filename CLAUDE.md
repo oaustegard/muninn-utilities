@@ -22,6 +22,7 @@ muninn_utils/             Python package — materialized to ~/muninn_utils/ at 
   blog_publish.py         Full blog post publish + Bluesky announce
   bsky_card.py            Bluesky card/post creation
   bsky_limit.py           300-grapheme cap check for bsky posts
+  bytte.py                Bytte, Muninn's pet packrat: nightly wake, midden, door line, offer()
   correction_gate.py      Held-in/held-out regression gate for boot-loaded self-corrections (#83)
   hypothetical_classifier.py  Closed-vocabulary classification: cheap LLM invents a label,
                             an embedder snaps it to the legal set (#hallucinate-and-snap)
