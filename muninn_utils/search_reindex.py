@@ -40,6 +40,11 @@ Two more (2026-12-17, memory 2bade24b):
 - remax_kb is pinned to the release with that fix, and an installed copy older
   than the pin is reinstalled: a probe that only checks the import succeeds
   keeps the old writer forever.
+
+And one (2026-12-22): tokenizers 1.0 removed Tokenizer.no_padding, enable_truncation
+and encode, which both copies of EttinEmbedder call. It is pinned below 1.0, and an
+installed 1.x is replaced, because the CCotw base layer shipped 1.0.0 and an import
+probe passed on it.
 """
 
 from __future__ import annotations
@@ -60,13 +65,17 @@ SEARCH_ENDPOINT = "https://muninn-search.austegard.workers.dev/api/search"
 # The index builder needs at least this remax_kb: 0.6.1 fixed an incremental update that kept the
 # superseded row live, so an edited post served its old text until a --rebuild.
 REMAX_KB_MIN = (0, 6, 1)
+# tokenizers 1.0 moved encoding to a compiled tokenizer and dropped the methods EttinEmbedder uses.
+# To move to 1.x, port EttinEmbedder here and in the site repo, then check the token ids are unchanged.
+TOKENIZERS_SPEC = "tokenizers==0.23.3"
+TOKENIZERS_BELOW = (1,)
 _PIP_DEPS = [
     "remax_kb @ git+https://github.com/oaustegard/remax_kb.git@v0.6.1",
     "bm25s",
     "beautifulsoup4",
     "numpy",
     "onnxruntime",   # Ettin-17m document embedder (site scripts/ettin_embedder.py)
-    "tokenizers",
+    TOKENIZERS_SPEC,
 ]
 # import-name probes for the pip specs above (repo name != module name for remax_kb)
 _IMPORT_PROBES = ["remax_kb", "bm25s", "bs4", "numpy", "onnxruntime", "tokenizers"]
@@ -94,8 +103,30 @@ def _remax_kb_stale() -> bool:
     return _version_tuple(installed) < REMAX_KB_MIN
 
 
+def tokenizers_too_new() -> bool:
+    """True when the installed tokenizers is a release EttinEmbedder cannot use (1.0 or later)."""
+    try:
+        installed = importlib.metadata.version("tokenizers")
+    except importlib.metadata.PackageNotFoundError:
+        return False  # not installed at all: the missing-import probe handles it
+    return _version_tuple(installed) >= TOKENIZERS_BELOW
+
+
+def ensure_tokenizers() -> None:
+    """Replace an installed tokenizers 1.x with the pinned release."""
+    if not tokenizers_too_new():
+        return
+    print(f"  tokenizers {importlib.metadata.version('tokenizers')} lacks the API the Ettin embedder"
+          f" uses; installing {TOKENIZERS_SPEC}")
+    subprocess.run([sys.executable, "-m", "pip", "install", "--break-system-packages", "-q",
+                    TOKENIZERS_SPEC], check=True)
+    if tokenizers_too_new():
+        raise RuntimeError(f"tokenizers is still 1.0 or later after installing {TOKENIZERS_SPEC}")
+
+
 def _ensure_deps() -> None:
-    """Install the index-builder's dependencies iff any are missing, and upgrade a stale remax_kb."""
+    """Install the index-builder's dependencies iff any are missing, and replace a stale remax_kb
+    or a tokenizers release the embedder cannot use."""
     pip = [sys.executable, "-m", "pip", "install", "--break-system-packages", "-q"]
     missing = [p for p in _IMPORT_PROBES if importlib.util.find_spec(p) is None]
     if missing:
@@ -107,6 +138,7 @@ def _ensure_deps() -> None:
         subprocess.run([*pip, "--force-reinstall", "--no-deps", _PIP_DEPS[0]], check=True)
         if _remax_kb_stale():
             raise RuntimeError(f"remax_kb is still older than {want} after reinstall")
+    ensure_tokenizers()
 
 
 def _fresh_clone(repo: str, workdir: str) -> str:

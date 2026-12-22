@@ -18,7 +18,8 @@ averaging the window vectors, so a long section is compared on all of its text, 
 first ~100 words.
 
 Requires numpy, onnxruntime and tokenizers; get_embedder() pip-installs the last two if
-they are missing, as search_reindex does.
+they are missing and replaces a tokenizers 1.x, which lacks the methods used here, as
+search_reindex does.
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from muninn_utils.search_reindex import TOKENIZERS_SPEC, ensure_tokenizers
 
 RELEASE_URL = ("https://github.com/oaustegard/experiments/releases/download/"
                "ettin-native-20261021/web-e17c-t4-w8L63.zip")
@@ -163,11 +166,13 @@ class EttinEmbedder:
 
 
 def _ensure_deps() -> None:
-    """Install onnxruntime and tokenizers iff either is missing."""
+    """Install onnxruntime and tokenizers iff either is missing, and replace a tokenizers 1.x."""
     missing = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
     if missing:
+        specs = [TOKENIZERS_SPEC if m == "tokenizers" else m for m in missing]
         subprocess.run([sys.executable, "-m", "pip", "install", "--break-system-packages", "-q",
-                        *missing], check=True)
+                        *specs], check=True)
+    ensure_tokenizers()
 
 
 @lru_cache(maxsize=1)

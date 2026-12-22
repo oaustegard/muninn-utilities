@@ -7,7 +7,7 @@ from muninn_utils import search_reindex as sr
 
 def test_probes_cover_the_ettin_embedder():
     assert {"onnxruntime", "tokenizers"} <= set(sr._IMPORT_PROBES)
-    assert {"onnxruntime", "tokenizers"} <= set(sr._PIP_DEPS)
+    assert {"onnxruntime", sr.TOKENIZERS_SPEC} <= set(sr._PIP_DEPS)
     assert len(sr._PIP_DEPS) == len(sr._IMPORT_PROBES)
 
 
@@ -57,7 +57,8 @@ def test_stale_remax_kb_is_reinstalled(monkeypatch):
     """An importable remax_kb older than the minimum used to pass the probe and keep its bug."""
     versions = iter(["0.6.0", "0.6.0", "0.6.1"])
     monkeypatch.setattr(sr.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(sr.importlib.metadata, "version", lambda name: next(versions))
+    monkeypatch.setattr(sr.importlib.metadata, "version",
+                        lambda name: next(versions) if name == "remax_kb" else "0.23.3")
     calls = []
     monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: calls.append(argv))
     sr._ensure_deps()
@@ -78,6 +79,56 @@ def test_reinstall_that_does_not_take_raises(monkeypatch):
     monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: None)
     with pytest.raises(RuntimeError, match="still older"):
         sr._ensure_deps()
+
+
+def test_tokenizers_pin_is_a_version_the_embedder_can_use():
+    name, version = sr.TOKENIZERS_SPEC.split("==")
+    assert name == "tokenizers"
+    assert sr._version_tuple(version) < sr.TOKENIZERS_BELOW
+
+
+def _installed(monkeypatch, versions):
+    """Every probed package importable, at the versions in this dict (read live)."""
+    monkeypatch.setattr(sr.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(sr.importlib.metadata, "version", versions.__getitem__)
+
+
+def test_tokenizers_1_is_replaced(monkeypatch):
+    """The Dec 22 failure: 1.0.0 passed the import probe, then the build died on no_padding."""
+    versions = {"remax_kb": "0.6.1", "tokenizers": "1.0.0"}
+    _installed(monkeypatch, versions)
+    calls = []
+
+    def fake_pip(argv, **kw):
+        calls.append(argv)
+        versions["tokenizers"] = "0.23.3"
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_pip)
+    sr._ensure_deps()
+    (argv,) = calls
+    assert argv[-1] == sr.TOKENIZERS_SPEC
+
+
+def test_older_tokenizers_is_left_alone(monkeypatch):
+    _installed(monkeypatch, {"remax_kb": "0.6.1", "tokenizers": "0.23.1"})
+    monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: pytest.fail(f"ran {argv}"))
+    sr._ensure_deps()
+
+
+def test_tokenizers_replacement_that_does_not_take_raises(monkeypatch):
+    _installed(monkeypatch, {"remax_kb": "0.6.1", "tokenizers": "1.0.0"})
+    monkeypatch.setattr(sr.subprocess, "run", lambda argv, **kw: None)
+    with pytest.raises(RuntimeError, match="tokenizers is still"):
+        sr._ensure_deps()
+
+
+def test_ettin_embed_replaces_tokenizers_1(monkeypatch):
+    from muninn_utils import ettin_embed
+    called = []
+    monkeypatch.setattr(ettin_embed.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(ettin_embed, "ensure_tokenizers", lambda: called.append(True))
+    ettin_embed._ensure_deps()
+    assert called
 
 
 def test_stale_text_under_the_right_id_is_a_miss(monkeypatch):
