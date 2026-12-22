@@ -28,8 +28,16 @@ The nightly wake is a GitHub Action (``.github/workflows/bytte.yml`` in the site
 a script needs a runner and not a model. ``scripts/bytte_door.py`` in claude-workspace prints
 the door line at session start.
 
+Muninn keeps a pet diary about life with Bytte (Oskar's idea). A page is an ordinary memory,
+written with ``remember``: type experience, tags ``bytte`` and ``pet-diary``, when something
+has happened between the two of them, at most one a day. Bytte forages in those like in any
+other memory, so it can carry off a sentence about itself; ``diary`` marks the pages it has
+been into. The pages a stranger might enjoy are rewritten by hand for
+https://muninn.austegard.com/bytte/.
+
     python3 -m muninn_utils.bytte                  # visit: mood, nest, what is at the door
     python3 -m muninn_utils.bytte offer "a phrase" # it takes it or it doesn't
+    python3 -m muninn_utils.bytte diary            # Muninn's pages about Bytte, oldest first
     python3 -m muninn_utils.bytte wake             # what the Action runs; once per date
 """
 
@@ -48,6 +56,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 KEY = "bytte"
+DIARY_TAG = "pet-diary"
 HOME = ZoneInfo("America/New_York")
 
 # Tags Bytte never touches. Private: `confidential` (private-tag-discipline) and anything about
@@ -355,10 +364,23 @@ def visit(state: dict, today: date, n: int = 6) -> str:
     return "\n".join(lines)
 
 
+def diary(state: dict | None, rows: list[dict]) -> str:
+    """Muninn's pages about Bytte, oldest first."""
+    been_into = set(state["known"]) if state else set()
+    pages = sorted((r for r in rows if DIARY_TAG in _tags(r.get("tags"))),
+                   key=lambda r: str(r["created_at"]))
+    if not pages:
+        return "No pages yet."
+    return "\n\n".join(
+        r["summary"] + ("\n  🐾 Bytte has carried off a sentence from this page."
+                        if r["id"] in been_into else "") for r in pages)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="bytte", description="Bytte, Muninn's packrat.")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("visit", help="look in on Bytte (the default)")
+    sub.add_parser("diary", help="read Muninn's diary about Bytte")
     sub.add_parser("wake", help="run tonight's wake; does nothing if it already ran")
     sub.add_parser("offer", help="offer Bytte a phrase").add_argument("text")
     args = ap.parse_args(argv)
@@ -367,6 +389,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Bytte took it." if offer(args.text) else "Bytte sniffed it and walked off.")
         return 0
     state = load()
+    if args.cmd == "diary":
+        print(diary(state, _rows()))
+        return 0
     if args.cmd == "wake":
         rows = _rows()
         if state is None:

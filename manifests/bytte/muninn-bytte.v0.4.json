@@ -164,6 +164,41 @@
       ],
       "error_envelope": "standard",
       "runtime_telemetry": {}
+    },
+    {
+      "name": "diary",
+      "summary": "Read Muninn's diary about Bytte.",
+      "description": "Prints the memories tagged pet-diary, oldest first, and marks the ones Bytte has taken a sentence from. Pages are written with remember(), not by this tool.",
+      "docs": {
+        "goal": "Read how Muninn and Bytte get along.",
+        "inputs_brief": "none",
+        "outputs_brief": "Text",
+        "errors_brief": "RuntimeError when the store returns no rows",
+        "example": "python -m muninn_utils.bytte diary"
+      },
+      "invocation": {
+        "kind": "in-process",
+        "argv_template": [
+          "diary"
+        ]
+      },
+      "input": {
+        "type": "object",
+        "required": [],
+        "additionalProperties": true,
+        "properties": {}
+      },
+      "output": {
+        "format": "text"
+      },
+      "side_effects": "None.",
+      "idempotent": true,
+      "scopes_used": [
+        "compute.local",
+        "turso.libsql"
+      ],
+      "error_envelope": "standard",
+      "runtime_telemetry": {}
     }
   ],
   "smoke": {

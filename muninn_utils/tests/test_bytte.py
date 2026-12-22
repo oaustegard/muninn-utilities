@@ -176,3 +176,21 @@ def test_visit_reads_like_a_visit():
     live(state, rows, 5)
     out = B.visit(state, TODAY + timedelta(days=5))
     assert "Bytte, 5 nights old" in out and "At the door:" in out
+
+
+def page(i, day, text):
+    return {**row(i, tags=["bytte", B.DIARY_TAG], type_="experience", summary=text),
+            "created_at": f"{day}T10:00:00Z"}
+
+
+def test_diary_reads_in_order_and_marks_the_pages_bytte_has_been_into():
+    first, second = page(901, "2026-12-22", "Page one."), page(902, "2026-12-24", "Page two.")
+    rows = [second, *store(20), first]
+    out = B.diary({"known": [second["id"]]}, rows)
+    assert out.index("Page one.") < out.index("Page two.") < out.index("🐾")
+    assert out.count("🐾") == 1
+    assert B.diary(None, store(5)) == "No pages yet."
+
+
+def test_bytte_may_steal_from_the_diary():
+    assert B.allowed(page(901, "2026-12-22", "Page one."))
