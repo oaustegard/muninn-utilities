@@ -1657,6 +1657,31 @@ def mark_verified(memory_ids: list, date: str | None = None) -> int:
     return updated
 
 
+def mark_confidential(memory_ids: list, *scope_tags: str) -> int:
+    """Add the ``confidential`` tag, and any scope tags, to existing memories.
+
+    recall() then leaves them out unless asked. Tags only, in place. Returns the
+    number of rows updated; a memory that already has the tags is not counted.
+    """
+    updated = 0
+    for memory_id in memory_ids:
+        resolved_id = _resolve_memory_id(memory_id)
+        rows = _exec("SELECT tags FROM memories WHERE id = ? AND deleted_at IS NULL", [resolved_id])
+        if not rows:
+            continue
+        raw = rows[0].get("tags")
+        try:
+            tags = json.loads(raw) if isinstance(raw, str) else list(raw or [])
+        except json.JSONDecodeError:
+            tags = []
+        new = [t for t in (CONFIDENTIAL_TAG, *scope_tags) if t not in tags]
+        if new:
+            _exec("UPDATE memories SET tags = ? WHERE id = ? AND deleted_at IS NULL",
+                  [json.dumps(tags + new), resolved_id])
+            updated += 1
+    return updated
+
+
 # --- Retrieval observability and retention helpers (v3.2.0) ---
 
 def memory_histogram() -> dict:

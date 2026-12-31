@@ -117,3 +117,11 @@ def test_chain_stops_at_confidential_unless_it_is_the_root(store):
 
 def test_boot_recent_activity_skips_confidential(store):
     assert {m["id"] for m in boot_mod._load_recent_activity()} == {"pub-1", "pub-2", "pub-3"}
+
+
+def test_mark_confidential_hides_a_stored_memory(store):
+    assert memory.mark_confidential(["pub-2"], "family") == 1
+    assert memory.mark_confidential(["pub-2"], "family") == 0
+    assert "pub-2" not in {m["id"] for m in memory.recall("raven")}
+    (row,) = [m for m in memory.recall("raven", confidential=True) if m["id"] == "pub-2"]
+    assert json.loads(row["tags"]) == ["raven", "confidential-ish", "confidential", "family"]

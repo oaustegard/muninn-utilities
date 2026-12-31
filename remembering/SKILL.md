@@ -2,7 +2,7 @@
 name: remembering
 description: Cross-session memory operations against the Turso store — the advanced half; plain profile loading and simple recall/remember are already in project instructions. Use for "store this correction so future sessions have it", "what did we decide about X", "supersede or forget a memory that is now wrong", "search my long-term notes", "write a memory with tags and priority", "consolidate or prune the store", "save a checkpoint and resume it next session", or any question about a remember/recall/config/journal signature and its edge cases. Covers background writes, supersede chains, time-windowed and multi-tag queries, batch APIs, session scoping, retention and curation, episodic scoring, decision traces, and task discipline. Not for notes about the session currently in progress (use session-memory) and not for ranking documents or code by relevance (bm25).
 metadata:
-  version: 5.24.0
+  version: 5.25.0
 ---
 
 # Remembering - Advanced Operations
@@ -147,6 +147,17 @@ either = recall(tags_any=["therapy", "self-improvement"])  # OR: any tag matches
 ```
 
 Results return as `MemoryResult` objects with attribute and dict access. Common aliases (`m.content` -> `m.summary`, `m.conf` -> `m.confidence`) resolve transparently.
+
+### Confidential memories
+
+Searches leave out memories tagged `confidential` and report how many matched, on
+stderr and in the result's `withheld`. Reading by id is not filtered.
+
+```python
+recall("topic", confidential=True)          # include them, when the session is about that subject
+remember("...", "world", tags=["confidential", "family"])
+mark_confidential(["8b1ee172"], "family")   # tag memories already stored
+```
 
 ### Decision Alternatives (v4.2.0)
 

@@ -4,6 +4,12 @@ All notable changes to the `remembering` skill (Muninn) are documented in this f
 
 ## [Unreleased]
 
+## [5.25.0] - 2026-12-31
+
+### Added
+
+- `mark_confidential(ids, *scope_tags)` adds the `confidential` tag to stored memories.
+
 ## [5.24.0] - 2026-12-31
 
 ### Added
