@@ -34,15 +34,13 @@ done
 
 ### Phase 0.6: Weekly backup (runs BEFORE pruning)
 
-The commit goes through the Muninn MCP `github` tool, which signs as the
-worker's GitHub App, so this phase needs no GH_TOKEN and nothing expires
-(since 2026-12-14; the GitHub.env PAT was revoked and broke every backup from
-2026-12-08, memory 45898f1f).
+Pruning deletes memories, so the snapshot has to be taken first. The commit goes
+through the Muninn MCP `github` tool, which signs as the worker's GitHub App, so this
+phase needs no GH_TOKEN.
 
-First get an upload ticket: call the Muninn MCP tool `muninn_config` with `op`:
-`get`, `key`: `stage-ticket`. It lasts 15 minutes, and the worker's `/stage`
-refuses uploads without one (since 2026-12-31). Pass the ticket, or the whole
-reply:
+Uploading the snapshot needs a ticket, which lasts 15 minutes. Get one from the
+Muninn MCP tool `muninn_config` with `op`: `get`, `key`: `stage-ticket`, and pass the
+ticket or the tool's whole reply:
 
 ```python
 from muninn_utils.backup import prepare_backup, record_backup, BackupError
@@ -62,12 +60,9 @@ Then, with the commit sha the tool returned:
 record_backup(prep, "<commit sha>")
 ```
 
-Call `record_backup` only after the commit landed: the next run's cadence check
-trusts that memory as proof. The stage expires in 24 h, so commit in the same
-run.
-
-This sits ahead of Phase 1 deliberately: pruning deletes memories, so the
-snapshot has to capture the pre-prune state or a bad prune is unrecoverable.
+`record_backup` stores a memory of the backup, and the next run reads it to decide
+whether a week has passed, so call it only after the commit landed. The uploaded file
+expires in 24 h, so commit in the same run.
 
 `{'status': 'skipped'}` is the normal outcome most nights — log one line and
 move on. On a landed commit, note it in the session summary.
