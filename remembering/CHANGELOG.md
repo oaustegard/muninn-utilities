@@ -4,6 +4,12 @@ All notable changes to the `remembering` skill (Muninn) are documented in this f
 
 ## [Unreleased]
 
+### Changed
+
+- `tasks/sleep.md` Phase 0.6 gets an upload ticket from `muninn_config` (key
+  `stage-ticket`) and passes it to `prepare_backup()`. The Muninn worker's
+  `/stage` refuses uploads without one since muninn-mcp 0.11.0.
+
 ## [5.23.0] - 2026-12-19
 
 ### Changed

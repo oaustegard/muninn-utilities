@@ -23,8 +23,10 @@ inside the function — so the step cannot be skipped again.
 Two ways to commit:
 
   GitHub App (default for the sleep routine, since 2026-12-14). The container
-  holds no GitHub credential at all. prepare_backup() dumps, gzips and POSTs the
-  file to the Muninn worker's /stage endpoint; the session then commits it with
+  holds no GitHub credential at all. The session gets an upload ticket from the
+  Muninn MCP tool muninn_config (op get, key 'stage-ticket'; good for 15 minutes,
+  required since 2026-12-31). prepare_backup() dumps, gzips and POSTs the file to
+  the Muninn worker's /stage endpoint with it; the session then commits it with
   the Muninn MCP `github` tool (op commit_files, value '@stage:<id>:<sha256>'),
   which the worker signs as its GitHub App installation, so nothing expires;
   record_backup() writes the memory once that commit has landed. Why: the
@@ -35,7 +37,7 @@ Two ways to commit:
 
 Usage:
     from muninn_utils.backup import prepare_backup, record_backup
-    prep = prepare_backup()          # {'status': 'skipped'} or {'status': 'staged', ...}
+    prep = prepare_backup(ticket)    # {'status': 'skipped'} or {'status': 'staged', ...}
     # ... github commit_files(repo=prep['repo'], branch='main', new_branch=False,
     #       files={prep['path']: prep['stage_ref']}, message=prep['message'])
     record_backup(prep, commit_sha)
@@ -49,6 +51,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -68,6 +71,9 @@ BACKUP_TAGS = ["muninn-backup", "snapshot", "backup"]
 
 STAGE_URL = "https://muninn-mcp.austegard.workers.dev/stage"
 STAGE_MAX_BYTES = 10 * 1024 * 1024  # the worker's cap (muninn-mcp src/stage.ts)
+STAGE_TICKET = re.compile(r"\b\d{10}\.[0-9a-f]{32}\.[0-9a-f]{64}\b")
+TICKET_HELP = ("get one from the Muninn MCP tool muninn_config (op 'get', key "
+               "'stage-ticket') and pass its reply as `ticket`; it lasts 15 minutes")
 
 
 class BackupError(RuntimeError):
@@ -173,7 +179,16 @@ def _store_record(name, repo, commit, nbytes, counts, age):
     )
 
 
-def stage_upload(blob, url=STAGE_URL, timeout=120):
+def find_ticket(text):
+    """The upload ticket in `text`, which may be the bare ticket or the whole
+    muninn_config reply (a curl line with the ticket in it)."""
+    m = STAGE_TICKET.search(text or "")
+    if not m:
+        raise BackupError(f"no upload ticket for the worker's /stage: {TICKET_HELP}")
+    return m.group(0)
+
+
+def stage_upload(blob, ticket, url=STAGE_URL, timeout=120):
     """POST bytes to the worker's /stage; return the '@stage:<id>:<sha256>' ref.
 
     Checks the size against the worker's cap before sending, and the sha256 the
@@ -186,7 +201,8 @@ def stage_upload(blob, url=STAGE_URL, timeout=120):
         )
     req = urllib.request.Request(
         url, data=blob, method="POST",
-        headers={"Content-Type": "application/octet-stream", "User-Agent": "muninn-raven"},
+        headers={"Content-Type": "application/octet-stream", "User-Agent": "muninn-raven",
+                 "X-Stage-Ticket": find_ticket(ticket)},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -196,6 +212,8 @@ def stage_upload(blob, url=STAGE_URL, timeout=120):
     except urllib.error.URLError as e:
         raise BackupError(f"cannot reach {url}: {e.reason} — is the worker host "
                           "allowed by this session's network?") from e
+    if status == 401:
+        raise BackupError(f"upload ticket refused (HTTP 401: {raw[:80]!r}): {TICKET_HELP}")
     if status != 200:
         raise BackupError(f"stage upload -> HTTP {status}: {raw[:300]!r}")
     try:
@@ -208,8 +226,12 @@ def stage_upload(blob, url=STAGE_URL, timeout=120):
     return f"@stage:{doc['id']}:{local}"
 
 
-def prepare_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, stage_url=STAGE_URL):
+def prepare_backup(ticket=None, *, force=False, min_days=MIN_DAYS, repo=REPO, stage_url=STAGE_URL):
     """Dump, gzip and stage the snapshot for a GitHub App commit. Needs no GH_TOKEN.
+
+    ticket: an upload ticket, or the whole muninn_config 'stage-ticket' reply. It
+    is only needed when a backup is due, and a due backup without one raises
+    before the dump.
 
     status 'skipped' — cadence floor not met, nothing done.
     status 'staged'  — commit it with the Muninn MCP `github` tool:
@@ -223,6 +245,7 @@ def prepare_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, stage_url=STAGE
         return {"status": "skipped", "days_since_last": round(age, 1),
                 "min_days": min_days}
 
+    ticket = find_ticket(ticket)  # before the dump, which takes far longer
     payload = dump_tables()
     blob = gzip_bytes(payload)
     name = snapshot_name()
@@ -232,7 +255,7 @@ def prepare_backup(*, force=False, min_days=MIN_DAYS, repo=REPO, stage_url=STAGE
         "repo": repo,
         "name": name,
         "path": f"{SNAPSHOT_DIR}/{name}",
-        "stage_ref": stage_upload(blob, stage_url),
+        "stage_ref": stage_upload(blob, ticket, stage_url),
         "bytes": len(blob),
         "counts": counts,
         "message": commit_message(name, counts, "GitHub App commit"),

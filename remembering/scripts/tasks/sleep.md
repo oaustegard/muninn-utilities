@@ -39,9 +39,14 @@ worker's GitHub App, so this phase needs no GH_TOKEN and nothing expires
 (since 2026-12-14; the GitHub.env PAT was revoked and broke every backup from
 2026-12-08, memory 45898f1f).
 
+First get an upload ticket: call the Muninn MCP tool `muninn_config` with `op`:
+`get`, `key`: `stage-ticket`. It lasts 15 minutes, and the worker's `/stage`
+refuses uploads without one (since 2026-12-31). Pass the ticket, or the whole
+reply:
+
 ```python
 from muninn_utils.backup import prepare_backup, record_backup, BackupError
-prep = prepare_backup()   # self-skips unless ~a week has passed
+prep = prepare_backup("<ticket>")   # self-skips unless ~a week has passed
 ```
 
 If `prep['status'] == 'staged'`, commit it with the Muninn MCP `github` tool:
@@ -70,7 +75,8 @@ move on. On a landed commit, note it in the session summary.
 On `BackupError` or a failed `commit_files`, **do not swallow it.** Store an
 `anomaly` memory tagged `['muninn-backup', 'backup-failed']` with the error
 text, and surface it in the session summary. `stage_upload` errors name their
-cause: the worker host unreachable from this session's network, or the file
+cause: the ticket missing, expired or refused (get a new one and rerun), the
+worker host unreachable from this session's network, or the file
 over the worker's 10 MB stage cap. A backup that fails silently is
 indistinguishable from one that never ran, which is how the store went six and
 a half months without a usable snapshot.

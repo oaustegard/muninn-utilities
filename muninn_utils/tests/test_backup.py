@@ -6,6 +6,7 @@ from unittest import mock
 from muninn_utils import backup, gh_proxy
 
 REAL_PAT = "github_pat_" + "x" * 40
+TICKET = "1798720200." + "ab" * 16 + "." + "cd" * 32
 
 
 class TestCheckTokenLive(unittest.TestCase):
@@ -70,20 +71,43 @@ class TestStageUpload(unittest.TestCase):
         body = json.dumps({"id": "11111111-2222-3333-4444-555555555555",
                            "sha256": self._sha(), "size": len(self.BLOB)}).encode()
         with mock.patch("urllib.request.urlopen", return_value=_Resp(200, body)):
-            ref = backup.stage_upload(self.BLOB)
+            ref = backup.stage_upload(self.BLOB, TICKET)
         self.assertEqual(ref, f"@stage:11111111-2222-3333-4444-555555555555:{self._sha()}")
+
+    def test_ticket_is_sent_from_the_whole_reply(self):
+        body = json.dumps({"id": "i", "sha256": self._sha()}).encode()
+        reply = f"Upload ticket:\n\ncurl -s -H 'x-stage-ticket: {TICKET}' --data-binary @FILE https://w/stage"
+        with mock.patch("urllib.request.urlopen", return_value=_Resp(200, body)) as up:
+            backup.stage_upload(self.BLOB, reply)
+        self.assertEqual(up.call_args[0][0].get_header("X-stage-ticket"), TICKET)
+
+    def test_missing_ticket_never_uploads(self):
+        for bad in (None, "", "not a ticket"):
+            with (mock.patch("urllib.request.urlopen") as up,
+                  self.assertRaises(backup.BackupError) as cm):
+                backup.stage_upload(self.BLOB, bad)
+            up.assert_not_called()
+            self.assertIn("stage-ticket", str(cm.exception))
+
+    def test_refused_ticket_says_how_to_get_one(self):
+        with (mock.patch("urllib.request.urlopen",
+                         return_value=_Resp(401, b'{"error":"upload ticket expired"}')),
+              self.assertRaises(backup.BackupError) as cm):
+            backup.stage_upload(self.BLOB, TICKET)
+        self.assertIn("expired", str(cm.exception))
+        self.assertIn("stage-ticket", str(cm.exception))
 
     def test_sha_mismatch_raises(self):
         body = json.dumps({"id": "x", "sha256": "0" * 64}).encode()
         with (mock.patch("urllib.request.urlopen", return_value=_Resp(200, body)),
               self.assertRaises(backup.BackupError)):
-            backup.stage_upload(self.BLOB)
+            backup.stage_upload(self.BLOB, TICKET)
 
     def test_over_cap_refused_without_upload(self):
         with (mock.patch.object(backup, "STAGE_MAX_BYTES", 4),
               mock.patch("urllib.request.urlopen") as up,
               self.assertRaises(backup.BackupError) as cm):
-            backup.stage_upload(self.BLOB)
+            backup.stage_upload(self.BLOB, TICKET)
         up.assert_not_called()
         self.assertIn("stage cap", str(cm.exception))
 
@@ -92,7 +116,7 @@ class TestStageUpload(unittest.TestCase):
         with (mock.patch("urllib.request.urlopen",
                          side_effect=urllib.error.URLError("Forbidden")),
               self.assertRaises(backup.BackupError) as cm):
-            backup.stage_upload(self.BLOB)
+            backup.stage_upload(self.BLOB, TICKET)
         self.assertIn("network", str(cm.exception))
 
 
@@ -105,11 +129,18 @@ class TestPrepareAndRecord(unittest.TestCase):
               mock.patch.object(backup, "days_since_last_backup", return_value=13.0),
               mock.patch.object(backup, "dump_tables", return_value=dump),
               mock.patch.object(backup, "stage_upload", return_value="@stage:i:s")):
-            prep = backup.prepare_backup()
+            prep = backup.prepare_backup(TICKET)
         self.assertEqual(prep["status"], "staged")
         self.assertEqual(prep["stage_ref"], "@stage:i:s")
         self.assertTrue(prep["path"].startswith("snapshots/muninn-memory-backup-"))
         self.assertIn("memories: 1", prep["message"])
+
+    def test_due_backup_without_ticket_raises_before_dump(self):
+        with (mock.patch.object(backup, "days_since_last_backup", return_value=13.0),
+              mock.patch.object(backup, "dump_tables") as dump,
+              self.assertRaises(backup.BackupError)):
+            backup.prepare_backup()
+        dump.assert_not_called()
 
     def test_prepare_skips_inside_cadence(self):
         with (mock.patch.object(backup, "days_since_last_backup", return_value=2.0),
