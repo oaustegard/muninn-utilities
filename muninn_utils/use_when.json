@@ -27,6 +27,5 @@
   "serendipity": "Manufacturing encounters between unconnected memories \u2014 structured serendipity. Reach for it during therapy (between cleanup and summarize), on fly/perch commands, or any time the store needs a surface for curiosity rather than another correction. Three strategies: rhyme (same structure, different domain, via memory_tfidf), tags (2+ uncommon tags in common), temporal (same session, never linked). Excludes pairs already joined by refs, near-duplicates, and confidential rows. Read-only \u2014 it finds candidates; the refs/supersede/discard/flag verdict stays yours.",
   "survey": "Seeing the WHOLE memory corpus at some resolution rather than searching it: what a period was about, how storage volume shifted over months, where the gaps are. The divergent counterpart to recall(). Fixed line budget, verbatim at the recent end, extractively collapsed with age.",
   "validate_fields": "About to read fields off recall() results \u2014 especially after to_dict()/copy(), where a wrong field name returns the default silently instead of raising.",
-  "verify_patch": "PR creation, code review, verifying handoff specs, any time a diff needs vetting",
   "zeitgeist_delta": "Running a zeitgeist and about to store the result. Prevents near-identical coverage of running stories (Iran/Hormuz, Norway F-16s) from bloating memory."
 }

@@ -152,8 +152,8 @@
       "id": "muninn-verify-patch",
       "manifest_url": "https://raw.githubusercontent.com/oaustegard/muninn-utilities/main/manifests/verify-patch/muninn-verify-patch.v0.4.json",
       "manifest_version": "0.4",
-      "status": "active",
-      "summary": "Semi-formal patch verification with outcome tracking. Sends a unified diff plus context to a Claude model with a structured premises/trace/regression-check template, stores the verification result in memory, and exposes review/stamp helpers for post-merge calibration.",
+      "status": "deprecated",
+      "summary": "RETIRED 2026-12-31. Asked a Claude model to check a patch with a step-by-step prompt. A test on Sonnet 5.6 found no advantage over a plain review request, and the implementing module has been removed; the manifest is retained so this id and its manifest_url keep resolving. No replacement tool: ask for a plain review of the patch.",
       "tags": [
         "verification",
         "patch-review",

@@ -1,5 +1,10 @@
 # Revoking muninn-verify-patch
 
+**RETIRED 2026-12-31.** A test on Sonnet 5.6 found that the tool's step-by-step prompt judged patches no better than "Review this patch for
+correctness" (https://github.com/oaustegard/experiments/blob/main/facts-only-semiformal/verify-patch/RESULTS.md). `muninn_utils/verify_patch.py`
+has been removed from this repo and the registry entry in `.well-known/install-manifests.json` is marked `deprecated`. The manifests in this directory
+are kept so the published `manifest_url` keeps resolving; they no longer describe installable code. The steps below still apply to anyone who installed the tool.
+
 This tool sends patches to the Anthropic API for structured review and persists
 predictions/outcomes to a Turso database. Revocation has two surfaces:
 credential rotation (stops future calls) and ledger erasure (removes already-

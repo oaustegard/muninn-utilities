@@ -13,10 +13,13 @@ muninn_utils/bsky_card.py
 muninn_utils/bsky_limit.py
 muninn_utils/bsky_list.py
 muninn_utils/bsky_moderation.py
+muninn_utils/bytte.py
 muninn_utils/capability_model.py
 muninn_utils/correction_gate.py
 muninn_utils/correction_gate_benchmark.json
+muninn_utils/ettin_embed.py
 muninn_utils/flowing.py
+muninn_utils/fly_novelty.py
 muninn_utils/gemini_mini_muninn.py
 muninn_utils/gh_proxy.py
 muninn_utils/gh_status.py
@@ -44,7 +47,6 @@ muninn_utils/task_policy.py
 muninn_utils/use_when.json
 muninn_utils/validate_fields.py
 muninn_utils/verdict.py
-muninn_utils/verify_patch.py
 muninn_utils/zeitgeist_delta.py
 remembering/SKILL.md
 remembering/scripts/__init__.py

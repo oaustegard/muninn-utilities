@@ -4,6 +4,13 @@ All notable changes to the `remembering` skill (Muninn) are documented in this f
 
 ## [Unreleased]
 
+### Removed
+
+- `muninn_utils/verify_patch.py` (`verify_patch`, `review_verifications`, `stamp_verification`) and its
+  `use_when` hint. A test on Sonnet 5.6 found that its step-by-step prompt judged patches no better than a
+  plain review request (oaustegard/experiments `facts-only-semiformal/verify-patch/RESULTS.md`). The manifests under
+  `manifests/verify-patch/` are kept and the registry entry is marked `deprecated`, so its `manifest_url` keeps resolving.
+
 ## [5.25.0] - 2026-12-31
 
 ### Added
