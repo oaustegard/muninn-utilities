@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import state
 from .state import get_session_id
-from .turso import _exec, _exec_batch
+from .turso import _exec, _exec_batch, NOT_CONFIDENTIAL_SQL
 from .memory import recall, recall_since, remember, supersede
 from .config import config_list, config_set, config_delete
 from .utilities import UTIL_DIR, MANIFEST_DIR, install_utilities, fetch_muninn_utils
@@ -1126,6 +1126,7 @@ def _load_recent_activity(n: int = 8, days: int = 3) -> list:
             "SELECT id, type, summary, created_at FROM memories "
             "WHERE deleted_at IS NULL AND is_superseded = 0 "
             "AND type IN ('decision','anomaly','procedure','analysis') "
+            f"AND {NOT_CONFIDENTIAL_SQL.format(col='tags')} "
             "AND created_at >= datetime('now', ?) "
             "ORDER BY created_at DESC LIMIT ?",
             [f'-{days} days', n],

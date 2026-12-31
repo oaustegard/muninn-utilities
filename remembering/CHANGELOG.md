@@ -4,6 +4,18 @@ All notable changes to the `remembering` skill (Muninn) are documented in this f
 
 ## [Unreleased]
 
+## [5.24.0] - 2026-12-31
+
+### Added
+
+- `recall()`, `recall_since()`, `recall_between()` and `recall_batch()` leave out
+  memories tagged `confidential`, because a shared session shows every search
+  result. `confidential=True`, or naming the tag in the tag filter, includes
+  them; so does an id lookup. A search that held matches back prints how many
+  on stderr and sets `withheld` on the result list. `get_chain()` stops at a
+  confidential memory unless it is the one asked for, and boot's recent-activity
+  list skips them. The muninn-mcp `recall` tool changes in the same step.
+
 ### Changed
 
 - `tasks/sleep.md` Phase 0.6 gets an upload ticket from `muninn_config` (key

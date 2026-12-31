@@ -16,6 +16,7 @@ v5.0.0: Removed local cache dependency. All queries go through Turso FTS5.
 
 import json
 import re
+import sys
 import uuid
 import threading
 import time
@@ -29,7 +30,7 @@ from .state import TYPES, get_session_id
 from .turso import (
     _exec, _exec_batch, _fts5_search, _retry_with_backoff,
     _build_cooccurrence, _update_cooccurrence_add, _update_cooccurrence_remove,
-    _cooccurrence_expand, _escape_like
+    _cooccurrence_expand, _escape_like, CONFIDENTIAL_TAG, NOT_CONFIDENTIAL_SQL
 )
 # Import config_get and config_set for recall-triggers management
 from .config import config_get, config_set
@@ -565,6 +566,37 @@ def clear_failed_writes() -> int:
         return n
 
 
+def _wants_confidential(confidential: bool, tags) -> bool:
+    """True when the caller asked for confidential rows, by flag or by tag."""
+    return bool(confidential) or CONFIDENTIAL_TAG in ([tags] if isinstance(tags, str) else (tags or []))
+
+
+def _is_confidential(row: dict) -> bool:
+    tags = row.get('tags') or []
+    return f'"{CONFIDENTIAL_TAG}"' in tags if isinstance(tags, str) else CONFIDENTIAL_TAG in tags
+
+
+def _withhold(fetch, include: bool) -> tuple[list, int]:
+    """Run ``fetch(exclude)`` and return (rows, number of confidential rows withheld).
+
+    The first query is unfiltered, so the caller can be told that matches were
+    held back. Only when one was does a second, filtered query refill the page.
+    """
+    rows = fetch(False)
+    if include:
+        return rows, 0
+    held = sum(1 for r in rows if _is_confidential(r))
+    return (fetch(True), held) if held else (rows, 0)
+
+
+def _note_withheld(held: int) -> None:
+    """Say so on stderr: a loop over the results never shows the list's repr."""
+    if held:
+        print(f"recall: {held} matching memories withheld (tagged confidential). "
+              "Pass confidential=True only if this session is about them.", file=sys.stderr)
+
+
+
 # @lat: [[memory#Core Operations]]
 @accept_aliases
 def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = None,
@@ -579,6 +611,7 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
            exploration: bool = False,
            id: str | None = None, ids: list | None = None,
            live_refs: bool = False,
+           confidential: bool = False,
            # Deprecated parameters (kept for backward compat)
            use_cache: bool = True) -> MemoryResultList:
     """Query memories with flexible filters.
@@ -640,6 +673,10 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
             (one parallel REST round, ~4 s cap) and add "now: o/r#N CLOSED" to
             each result's staleness note. A failed lookup adds nothing. Off by
             default so scripted and batch recalls stay offline.
+        confidential: Include memories tagged ``confidential``. Off by default,
+            because a shared session shows every search result. Naming the tag in
+            tags/tags_all/tags_any also includes them, and so does an id lookup.
+            Withheld matches are counted on stderr and in the result's ``withheld``.
         ids: A list of memory ids, returned in the order given. Ids that
             resolve to None are skipped. Passing id or ids ignores every other
             filter, including search. Passing both raises ValueError.
@@ -715,29 +752,34 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
     # Track timing
     start_time = time.time()
 
+    include = _wants_confidential(confidential, tags)
+
     if isinstance(search, int):
-        results = _query(limit=search)
+        results, held = _withhold(
+            lambda excl: _query(limit=search, exclude_confidential=excl), include)
+        _note_withheld(held)
         # date: 2026-10-08. The int form is its own limit: _query(limit=search).
-        return results if raw else wrap_results(results, limit=search)
+        return results if raw else wrap_results(results, limit=search, withheld=held)
 
     # v5.0.0: Primary search path is Turso FTS5 with retry + LIKE fallback
     if search and not strict:
         # Try FTS5 search with retry for network hiccups
         try:
-            results = _retry_with_backoff(
+            results, held = _withhold(lambda excl: _retry_with_backoff(
                 lambda: _fts5_search(
                     search, n=n, type=type, tags=tags, tag_mode=tag_mode,
                     conf=conf, session_id=session_id, since=since, until=until,
-                    episodic=episodic
+                    episodic=episodic, exclude_confidential=excl
                 ),
                 max_retries=3, base_delay=0.5
-            )
+            ), include)
         except RuntimeError as e:
             if 'memory_fts' in str(e) or 'no such table' in str(e):
                 # FTS5 table not available on server; fall back to LIKE query
-                results = _query(search=search, tags=tags, type=type, conf=conf,
-                               limit=n, tag_mode=tag_mode, session_id=session_id,
-                               since=since, until=until)
+                results, held = _withhold(lambda excl: _query(
+                    search=search, tags=tags, type=type, conf=conf,
+                    limit=n, tag_mode=tag_mode, session_id=session_id,
+                    since=since, until=until, exclude_confidential=excl), include)
             else:
                 raise
 
@@ -807,7 +849,8 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
                 try:
                     tag_results = _fts5_search(
                         tag, n=5, type=type, tags=tags,
-                        tag_mode=tag_mode, conf=conf, since=since, until=until
+                        tag_mode=tag_mode, conf=conf, since=since, until=until,
+                        exclude_confidential=not include
                     )
                 except RuntimeError:
                     break
@@ -827,7 +870,8 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
                 try:
                     tag_results = _fts5_search(
                         tag, n=5, type=type, tags=tags,
-                        tag_mode=tag_mode, conf=conf, since=since, until=until
+                        tag_mode=tag_mode, conf=conf, since=since, until=until,
+                        exclude_confidential=not include
                     )
                 except RuntimeError:
                     break
@@ -854,7 +898,8 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
                 try:
                     tag_results = _fts5_search(
                         tag, n=3, type=type, tags=tags,
-                        tag_mode=tag_mode, conf=conf, since=since, until=until
+                        tag_mode=tag_mode, conf=conf, since=since, until=until,
+                        exclude_confidential=not include
                     )
                 except RuntimeError:
                     break
@@ -871,12 +916,13 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
             results = all_results[:n]
     else:
         # No search term or strict mode: use direct Turso query
-        results = _retry_with_backoff(
+        results, held = _withhold(lambda excl: _retry_with_backoff(
             lambda: _query(search=search, tags=tags, type=type, conf=conf,
                           limit=n, tag_mode=tag_mode, session_id=session_id,
-                          since=since, until=until),
+                          since=since, until=until, exclude_confidential=excl),
             max_retries=3, base_delay=0.5
-        )
+        ), include)
+    _note_withheld(held)
 
     # v5.6.0: Exploration boost — rerank to surface rarely-accessed memories (#paper-MIA)
     # Inspired by MIA's frequency reward: 1/(usage_count+1) prevents monopolization.
@@ -913,7 +959,7 @@ def recall(search: str = None, *, query: str = None, n: int = 10, tags: list = N
     # date: 2026-10-08. limit=n lets the result say CAPPED when it hit n (see MemoryResultList).
     if raw:
         return results
-    wrapped = wrap_results(results, limit=n)
+    wrapped = wrap_results(results, limit=n, withheld=held)
     return annotate_live_refs(wrapped) if live_refs else wrapped
 
 
@@ -1002,7 +1048,8 @@ def _flush_access_tracking():
 
 def _query(search: str = None, tags: list = None, type: str = None,
            conf: float = None, limit: int = 10, tag_mode: str = "any",
-           session_id: str = None, since: str = None, until: str = None) -> list:
+           session_id: str = None, since: str = None, until: str = None,
+           exclude_confidential: bool = False) -> list:
     """Internal query implementation with parameterized queries.
 
     Args:
@@ -1022,6 +1069,8 @@ def _query(search: str = None, tags: list = None, type: str = None,
         "is_superseded = 0"
     ]
     params = []
+    if exclude_confidential:
+        conditions.append(NOT_CONFIDENTIAL_SQL.format(col="tags"))
 
     if search:
         conditions.append("summary LIKE ? ESCAPE '\\'")
@@ -1083,7 +1132,8 @@ def _query(search: str = None, tags: list = None, type: str = None,
 @accept_aliases
 def recall_since(after: str, *, search: str = None, query: str = None, n: int = 50,
                  type: str = None, tags: list = None, tag_mode: str = "any",
-                 session_id: str = None, raw: bool = False) -> MemoryResultList:
+                 session_id: str = None, raw: bool = False,
+                 confidential: bool = False) -> MemoryResultList:
     """Query memories created after a given timestamp with parameterized queries.
 
     Args:
@@ -1096,6 +1146,7 @@ def recall_since(after: str, *, search: str = None, query: str = None, n: int = 
         tag_mode: "any" (default) matches any tag, "all" requires all tags
         session_id: Filter by session identifier (optional, v3.2.0)
         raw: If True, return plain dicts instead of MemoryResult objects (v3.4.0)
+        confidential: Include memories tagged ``confidential`` (see recall())
 
     Returns:
         MemoryResultList of MemoryResult objects (or list of dicts if raw=True).
@@ -1144,25 +1195,30 @@ def recall_since(after: str, *, search: str = None, query: str = None, n: int = 
         conditions.append("session_id = ?")
         params.append(session_id)
 
-    where = " AND ".join(conditions)
-    query = f"SELECT * FROM memories WHERE {where} ORDER BY t DESC LIMIT ?"
     params.append(n)
 
-    results = _exec(query, params)
+    def _fetch(exclude):
+        extra = [NOT_CONFIDENTIAL_SQL.format(col="tags")] if exclude else []
+        where = " AND ".join(conditions + extra)
+        return _exec(f"SELECT * FROM memories WHERE {where} ORDER BY t DESC LIMIT ?", params)
+
+    results, held = _withhold(_fetch, _wants_confidential(confidential, tags))
+    _note_withheld(held)
 
     # Track access for returned memories
     if results:
         _update_access_tracking([m["id"] for m in results])
 
     # date: 2026-10-08. limit=n so a full page reports CAPPED (see MemoryResultList).
-    return results if raw else wrap_results(results, limit=n)
+    return results if raw else wrap_results(results, limit=n, withheld=held)
 
 
 # @lat: [[memory#Temporal Queries]]
 @accept_aliases
 def recall_between(after: str, before: str, *, search: str = None, query: str = None,
                    n: int = 100, type: str = None, tags: list = None,
-                   tag_mode: str = "any", session_id: str = None, raw: bool = False) -> MemoryResultList:
+                   tag_mode: str = "any", session_id: str = None, raw: bool = False,
+                 confidential: bool = False) -> MemoryResultList:
     """Query memories within a time range with parameterized queries.
 
     Args:
@@ -1176,6 +1232,7 @@ def recall_between(after: str, before: str, *, search: str = None, query: str = 
         tag_mode: "any" (default) matches any tag, "all" requires all tags
         session_id: Filter by session identifier (optional, v3.2.0)
         raw: If True, return plain dicts instead of MemoryResult objects (v3.4.0)
+        confidential: Include memories tagged ``confidential`` (see recall())
 
     Returns:
         MemoryResultList of MemoryResult objects (or list of dicts if raw=True).
@@ -1226,18 +1283,22 @@ def recall_between(after: str, before: str, *, search: str = None, query: str = 
         conditions.append("session_id = ?")
         params.append(session_id)
 
-    where = " AND ".join(conditions)
-    query = f"SELECT * FROM memories WHERE {where} ORDER BY t DESC LIMIT ?"
     params.append(n)
 
-    results = _exec(query, params)
+    def _fetch(exclude):
+        extra = [NOT_CONFIDENTIAL_SQL.format(col="tags")] if exclude else []
+        where = " AND ".join(conditions + extra)
+        return _exec(f"SELECT * FROM memories WHERE {where} ORDER BY t DESC LIMIT ?", params)
+
+    results, held = _withhold(_fetch, _wants_confidential(confidential, tags))
+    _note_withheld(held)
 
     # Track access for returned memories
     if results:
         _update_access_tracking([m["id"] for m in results])
 
     # date: 2026-10-08. limit=n so a full page reports CAPPED (see MemoryResultList).
-    return results if raw else wrap_results(results, limit=n)
+    return results if raw else wrap_results(results, limit=n, withheld=held)
 
 
 def count(*, tags: list | None = None, tags_all: list | None = None, type: str | None = None,
@@ -1940,7 +2001,7 @@ def weaken(memory_id: str, drop: int = 1) -> dict:
 def recall_batch(queries: list, *, n: int = 10, type: str = None,
                  tags: list = None, tag_mode: str = "any",
                  conf: float = None, session_id: str = None,
-                 raw: bool = False) -> list:
+                 raw: bool = False, confidential: bool = False) -> list:
     """Execute multiple search queries in a single HTTP round-trip.
 
     Uses server-side FTS5 (memory_fts table) for BM25-ranked results with
@@ -1956,6 +2017,7 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
         conf: Minimum confidence threshold
         session_id: Filter by session identifier
         raw: If True, return plain dicts instead of MemoryResult objects
+        confidential: Include memories tagged ``confidential`` (see recall())
 
     Returns:
         List of result lists, one per query, in the same order as input.
@@ -1973,10 +2035,10 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
         return []
 
     # Build N FTS5 search statements for a single _exec_batch call
-    statements = []
     fts5_available = True
+    include = _wants_confidential(confidential, tags)
 
-    for search in queries:
+    def _statement(search, exclude):
         from .turso import _escape_fts5_server
 
         fts_query = _escape_fts5_server(search)
@@ -1985,6 +2047,8 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
             "m.deleted_at IS NULL",
             "m.is_superseded = 0"
         ]
+        if exclude:
+            conditions.append(NOT_CONFIDENTIAL_SQL.format(col="m.tags"))
         params = [fts_query]
 
         if type:
@@ -2029,11 +2093,19 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
             ORDER BY composite_score ASC
             LIMIT ?
         """
-        statements.append((sql, params))
+        return sql, params
 
     # Execute all queries in a single HTTP round-trip
     try:
-        batch_results = _exec_batch(statements)
+        batch_results = _exec_batch([_statement(q, False) for q in queries])
+        held = [0 if include or not isinstance(rs, list) else sum(map(_is_confidential, rs))
+                for rs in batch_results]
+        refill = [i for i, h in enumerate(held) if h]
+        if refill:
+            again = _exec_batch([_statement(queries[i], True) for i in refill])
+            for i, rs in zip(refill, again, strict=True):
+                batch_results[i] = rs
+            _note_withheld(sum(held))
     except RuntimeError as e:
         if 'memory_fts' in str(e) or 'no such table' in str(e):
             # FTS5 table not available; fall back to sequential recall()
@@ -2047,7 +2119,8 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
         for search in queries:
             try:
                 r = recall(search, n=n, type=type, tags=tags, tag_mode=tag_mode,
-                          conf=conf, session_id=session_id, raw=raw)
+                          conf=conf, session_id=session_id, raw=raw,
+                          confidential=confidential)
                 results.append(r)
             except Exception as ex:
                 results.append({"error": str(ex)})
@@ -2055,13 +2128,13 @@ def recall_batch(queries: list, *, n: int = 10, type: str = None,
 
     # Wrap results
     output = []
-    for result_set in batch_results:
+    for result_set, withheld in zip(batch_results, held, strict=True):
         if isinstance(result_set, dict) and 'error' in result_set:
             output.append(result_set)
         elif raw:
             output.append(result_set)
         else:
-            output.append(wrap_results(result_set))
+            output.append(wrap_results(result_set, withheld=withheld))
 
     return output
 
@@ -2261,7 +2334,7 @@ def get_alternatives(memory_id: str) -> list:
     return []
 
 
-def get_chain(memory_id: str, depth: int = 3) -> list:
+def get_chain(memory_id: str, depth: int = 3, *, confidential: bool = False) -> list:
     """Follow reference chains to build a context graph around a memory.
 
     Traverses the refs field of memories to discover connected memories,
@@ -2270,6 +2343,8 @@ def get_chain(memory_id: str, depth: int = 3) -> list:
     Args:
         memory_id: UUID of the starting memory
         depth: Maximum traversal depth (default 3, max 10)
+        confidential: Follow references into memories tagged ``confidential``.
+            The root is returned either way, because its id was given.
 
     Returns:
         List of memory dicts in the chain, starting with the root memory.
@@ -2302,6 +2377,9 @@ def get_chain(memory_id: str, depth: int = 3) -> list:
             return
 
         memory = rows[0]
+        # The root was asked for by id; anything reached from it was not.
+        if current_depth and _is_confidential(memory) and not confidential:
+            return
         memory['_chain_depth'] = current_depth
         result.append(memory)
 

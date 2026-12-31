@@ -440,11 +440,18 @@ def _escape_fts5_server(query: str) -> str:
     return ' OR '.join(f'"{w}"*' for w in words)
 
 
+#: Tag that keeps a memory out of ordinary search results.
+CONFIDENTIAL_TAG = "confidential"
+#: WHERE clause for it. ``col`` is the tags column; tags are a JSON array string.
+NOT_CONFIDENTIAL_SQL = "COALESCE({col}, '') NOT LIKE '%\"confidential\"%'"
+
+
 def _fts5_search(search: str, *, n: int = 10, type: str = None,
                  tags: list = None, tag_mode: str = "any",
                  conf: float = None, session_id: str = None,
                  since: str = None, until: str = None,
-                 episodic: bool = False) -> list:
+                 episodic: bool = False,
+                 exclude_confidential: bool = False) -> list:
     """Server-side FTS5 search via Turso with BM25 × confidence ranking.
 
     Queries the memory_fts virtual table on Turso, joining with the memories
@@ -482,6 +489,7 @@ def _fts5_search(search: str, *, n: int = 10, type: str = None,
         since: Inclusive lower bound on timestamp (ISO format)
         until: Inclusive upper bound on timestamp (ISO format)
         episodic: If True, include access-pattern boosting in score (#296)
+        exclude_confidential: If True, skip rows tagged 'confidential'
 
     Returns:
         List of memory dicts with bm25_score and composite_score fields.
@@ -502,6 +510,8 @@ def _fts5_search(search: str, *, n: int = 10, type: str = None,
         "m.deleted_at IS NULL",
         "m.is_superseded = 0"
     ]
+    if exclude_confidential:
+        conditions.append(NOT_CONFIDENTIAL_SQL.format(col="m.tags"))
     params = [fts_query]  # First param is the MATCH query
 
     if type:

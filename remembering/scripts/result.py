@@ -314,11 +314,14 @@ class MemoryResultList(list):
     exactly 500 back for recall(n=500) reported "store healthy, 500 total".
     ``capped`` is True when limit is set and len(self) >= limit; the repr then
     says so and points at count(), the exact figure.
+
+    ``withheld`` counts matches left out because they are tagged confidential.
     """
 
-    def __init__(self, iterable=(), *, limit: int | None = None):
+    def __init__(self, iterable=(), *, limit: int | None = None, withheld: int = 0):
         super().__init__(iterable)
         self.limit = limit
+        self.withheld = withheld
 
     @property
     def capped(self) -> bool:
@@ -326,6 +329,9 @@ class MemoryResultList(list):
         return self.limit is not None and len(self) >= self.limit
 
     def __repr__(self) -> str:
+        if self.withheld:
+            return (f"MemoryResultList([{len(self)} memories, {self.withheld} confidential "
+                    f"withheld: pass confidential=True to include])")
         if self.capped:
             return (f"MemoryResultList([{len(self)} memories, CAPPED at n={self.limit}: "
                     f"more may exist, use count()])")
@@ -542,7 +548,8 @@ def normalize_to_utc(ts: str) -> str:
         return ts
 
 
-def wrap_results(results: List[dict], limit: int | None = None) -> MemoryResultList:
+def wrap_results(results: List[dict], limit: int | None = None,
+                 withheld: int = 0) -> MemoryResultList:
     """Wrap a list of memory dicts in MemoryResult objects.
 
     v3.7.0: Normalizes all results to have consistent computed fields
@@ -553,11 +560,12 @@ def wrap_results(results: List[dict], limit: int | None = None) -> MemoryResultL
     Args:
         results: List of memory dictionaries from database queries
         limit: The n the query ran with, or None when the query had no cap
+        withheld: How many confidential matches the query left out
 
     Returns:
         MemoryResultList containing MemoryResult objects
     """
-    wrapped = MemoryResultList(limit=limit)
+    wrapped = MemoryResultList(limit=limit, withheld=withheld)
     for r in results:
         if isinstance(r, MemoryResult):
             wrapped.append(r)
